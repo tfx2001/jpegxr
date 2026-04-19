@@ -1,5 +1,39 @@
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
+
+fn emscripten_sysroot_args() -> Vec<String> {
+    let output = Command::new("emcc")
+        .arg("--cflags")
+        .output()
+        .expect("failed to query emcc --cflags");
+    if !output.status.success() {
+        panic!("emcc --cflags failed with status {}", output.status);
+    }
+
+    let mut args = Vec::new();
+    let stdout = String::from_utf8(output.stdout).expect("emcc --cflags output was not UTF-8");
+    let mut tokens = stdout.split_whitespace();
+    while let Some(token) = tokens.next() {
+        match token {
+            "--sysroot" => {
+                args.push(token.to_string());
+                if let Some(value) = tokens.next() {
+                    args.push(value.to_string());
+                }
+            }
+            token if token.starts_with("--sysroot=") => args.push(token.to_string()),
+            "-Xclang" => {
+                if let Some(value) = tokens.next() {
+                    args.push(token.to_string());
+                    args.push(value.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    args
+}
 
 fn main() {
     let src = &[
@@ -70,7 +104,8 @@ fn main() {
         "-Ijxrlib/common/include",
         "-Ijxrlib/image/sys",
     ];
-    bindgen::Builder::default()
+    let target = env::var("TARGET").unwrap();
+    let mut bindings = bindgen::Builder::default()
         .header("jxrlib/jxrgluelib/JXRGlue.h")
         .allowlist_function("^(WMP|PK|PixelFormatLookup|GetPixelFormatFromHash|GetImageEncodeIID|GetImageDecodeIID|FreeDescMetadata).*")
         .allowlist_var("^(WMP|PK|LOOKUP|GUID_PK|IID).*")
@@ -78,7 +113,13 @@ fn main() {
         .clang_args(clang_args)
         .derive_eq(true)
         .size_t_is_usize(true)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
+
+    if target.starts_with("wasm32-") {
+        bindings = bindings.clang_args(emscripten_sysroot_args());
+    }
+
+    bindings
         .generate()
         .expect("Error building libjpegxr bindings")
         .write_to_file(out_path.join("bindings.rs"))
